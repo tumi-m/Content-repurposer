@@ -1,0 +1,228 @@
+{
+  "name": "Content Repurposer — Delivery",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger-start",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create the Google Drive folder structure for this delivery\nconst input = $input.first().json;\n\nconst clientFolder = input.client_name.replace(/[^a-zA-Z0-9-_ ]/g, '').trim();\nconst dateStr = new Date().toISOString().split('T')[0];\nconst jobFolder = `${dateStr}_${input.job_id}`;\n\nreturn [{\n  json: {\n    ...input,\n    drive_client_folder: clientFolder,\n    drive_job_folder: jobFolder,\n    drive_path: `Content Repurposer/${clientFolder}/${jobFolder}`,\n    status: 'delivering'\n  }\n}];"
+      },
+      "id": "prepare-drive-structure",
+      "name": "Prepare Drive Folder Structure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 300]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "name": "={{ $json.drive_path }}",
+        "options": {
+          "simplifyOutput": true
+        }
+      },
+      "id": "create-drive-folder",
+      "name": "Create Google Drive Folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [640, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": { "id": "google-drive-cred", "name": "Google Drive" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect all files to upload from the work directory\nconst fs = require('fs');\nconst path = require('path');\nconst input = $input.first().json;\nconst jobData = $('Prepare Drive Folder Structure').first().json;\nconst workDir = jobData.work_dir;\n\nconst filesToUpload = [];\n\n// Add text content files\nconst textFiles = [\n  { file: 'twitter_thread.json', subfolder: 'text' },\n  { file: 'linkedin_post.txt', subfolder: 'text' },\n  { file: 'newsletter_excerpt.txt', subfolder: 'text' },\n  { file: 'blog_summary.md', subfolder: 'text' },\n  { file: 'tiktok_scripts.json', subfolder: 'text' },\n  { file: 'pinterest_descriptions.json', subfolder: 'text' },\n  { file: 'youtube_shorts.json', subfolder: 'text' },\n  { file: 'all_content.json', subfolder: '' }\n];\n\nfor (const { file, subfolder } of textFiles) {\n  const filePath = `${workDir}/${file}`;\n  if (fs.existsSync(filePath)) {\n    filesToUpload.push({\n      localPath: filePath,\n      driveName: file,\n      subfolder: subfolder,\n      type: 'text'\n    });\n  }\n}\n\n// Add quote images\nconst quotesDir = `${workDir}/quotes`;\nif (fs.existsSync(quotesDir)) {\n  for (const file of fs.readdirSync(quotesDir).filter(f => f.endsWith('.png'))) {\n    filesToUpload.push({\n      localPath: `${quotesDir}/${file}`,\n      driveName: file,\n      subfolder: 'quote_graphics',\n      type: 'image'\n    });\n  }\n}\n\n// Add carousel images\nconst carouselDir = `${workDir}/carousel`;\nif (fs.existsSync(carouselDir)) {\n  for (const file of fs.readdirSync(carouselDir).filter(f => f.endsWith('.png'))) {\n    filesToUpload.push({\n      localPath: `${carouselDir}/${file}`,\n      driveName: file,\n      subfolder: 'instagram_carousel',\n      type: 'image'\n    });\n  }\n}\n\n// Add audiogram clips\nconst audiogramsDir = `${workDir}/audiograms`;\nif (fs.existsSync(audiogramsDir)) {\n  for (const file of fs.readdirSync(audiogramsDir).filter(f => f.endsWith('.mp4'))) {\n    filesToUpload.push({\n      localPath: `${audiogramsDir}/${file}`,\n      driveName: file,\n      subfolder: 'audiograms',\n      type: 'video'\n    });\n  }\n}\n\nreturn filesToUpload.map(f => ({ json: { ...jobData, ...f } }));"
+      },
+      "id": "list-files-to-upload",
+      "name": "List Files to Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "name": "={{ $json.driveName }}",
+        "folderId": "={{ $json.drive_folder_id }}",
+        "inputDataFieldName": "={{ $json.localPath }}",
+        "options": {}
+      },
+      "id": "upload-to-drive",
+      "name": "Upload File to Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1080, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": { "id": "google-drive-cred", "name": "Google Drive" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate the delivery report markdown\nconst fs = require('fs');\nconst input = $input.first().json;\nconst jobData = $('Prepare Drive Folder Structure').first().json;\nconst workDir = jobData.work_dir;\n\n// Read the generated content\nlet content = {};\ntry {\n  content = JSON.parse(fs.readFileSync(`${workDir}/all_content.json`, 'utf8'));\n} catch (e) {\n  content = {};\n}\n\nconst dateStr = new Date().toLocaleDateString('en-ZA', { \n  year: 'numeric', month: 'long', day: 'numeric' \n});\n\nlet report = `# Content Repurposing — Delivery Report\\n\\n`;\nreport += `**Client:** ${jobData.client_name}\\n`;\nreport += `**Date:** ${dateStr}\\n`;\nreport += `**Job ID:** ${jobData.job_id}\\n`;\nreport += `**Source:** ${jobData.source_url || 'Raw text submission'}\\n`;\nreport += `**Content Type:** ${jobData.content_type}\\n\\n`;\nreport += `---\\n\\n`;\n\nreport += `## Assets Delivered\\n\\n`;\n\n// Twitter Thread\nif (content.twitter_thread) {\n  report += `### Twitter/X Thread\\n\\n`;\n  report += `**Hook:** ${content.twitter_thread.hook}\\n\\n`;\n  if (content.twitter_thread.tweets) {\n    content.twitter_thread.tweets.forEach((tweet, i) => {\n      report += `**${i + 1}.** ${tweet}\\n\\n`;\n    });\n  }\n  report += `**CTA:** ${content.twitter_thread.cta}\\n\\n`;\n  report += `---\\n\\n`;\n}\n\n// LinkedIn\nif (content.linkedin_post) {\n  report += `### LinkedIn Post\\n\\n`;\n  report += `${content.linkedin_post}\\n\\n`;\n  report += `*Character count: ${content.linkedin_post.length}*\\n\\n`;\n  report += `---\\n\\n`;\n}\n\n// Newsletter\nif (content.newsletter_excerpt) {\n  report += `### Newsletter Excerpt\\n\\n`;\n  report += `${content.newsletter_excerpt}\\n\\n`;\n  report += `---\\n\\n`;\n}\n\n// Blog Summary\nif (content.blog_summary) {\n  report += `### Blog Post Summary\\n\\n`;\n  report += `${content.blog_summary}\\n\\n`;\n  report += `---\\n\\n`;\n}\n\n// Instagram Carousel\nif (content.instagram_carousel && content.instagram_carousel.slides) {\n  report += `### Instagram Carousel (${content.instagram_carousel.slides.length} slides)\\n\\n`;\n  report += `See \\`instagram_carousel/\\` folder for slide images.\\n\\n`;\n  content.instagram_carousel.slides.forEach((slide, i) => {\n    report += `**Slide ${i + 1}:** ${slide.title} — ${slide.body}\\n\\n`;\n  });\n  report += `---\\n\\n`;\n}\n\n// YouTube Shorts\nif (content.youtube_shorts && content.youtube_shorts.length > 0) {\n  report += `### YouTube Shorts Scripts\\n\\n`;\n  content.youtube_shorts.forEach((short, i) => {\n    report += `**Short ${i + 1}** (${short.timestamp_start} → ${short.timestamp_end}):\\n`;\n    report += `${short.script}\\n\\n`;\n  });\n  report += `---\\n\\n`;\n}\n\n// TikTok\nif (content.tiktok_scripts && content.tiktok_scripts.length > 0) {\n  report += `### TikTok Scripts\\n\\n`;\n  content.tiktok_scripts.forEach((script, i) => {\n    report += `**Script ${i + 1}:**\\n${script}\\n\\n`;\n  });\n  report += `---\\n\\n`;\n}\n\n// Quote Graphics\nif (content.quote_graphics && content.quote_graphics.length > 0) {\n  report += `### Quote Graphics (${content.quote_graphics.length} images)\\n\\n`;\n  report += `See \\`quote_graphics/\\` folder for images.\\n\\n`;\n  content.quote_graphics.forEach((q, i) => {\n    report += `**${i + 1}.** \"${q.quote}\" — ${q.attribution}\\n\\n`;\n  });\n  report += `---\\n\\n`;\n}\n\n// Pinterest\nif (content.pinterest_descriptions && content.pinterest_descriptions.length > 0) {\n  report += `### Pinterest Descriptions\\n\\n`;\n  content.pinterest_descriptions.forEach((desc, i) => {\n    report += `**${i + 1}.** ${desc}\\n\\n`;\n  });\n  report += `---\\n\\n`;\n}\n\n// Audiograms\nif (content.audiogram_timestamps && content.audiogram_timestamps.length > 0) {\n  report += `### Audiogram Clips\\n\\n`;\n  report += `See \\`audiograms/\\` folder for video files.\\n\\n`;\n  content.audiogram_timestamps.forEach((clip, i) => {\n    report += `**Clip ${i + 1}** (${clip.start} → ${clip.end}): ${clip.caption}\\n\\n`;\n  });\n}\n\n// Save report\nfs.writeFileSync(`${workDir}/delivery_report.md`, report);\n\nreturn [{\n  json: {\n    ...jobData,\n    delivery_report: report,\n    report_path: `${workDir}/delivery_report.md`\n  }\n}];"
+      },
+      "id": "generate-delivery-report",
+      "name": "Generate Delivery Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.RESEND_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"from\": \"{{ $env.RESEND_FROM_EMAIL }}\",\n  \"to\": [\"{{ $json.client_email }}\"],\n  \"subject\": \"Your repurposed content is ready — {{ $json.job_id }}\",\n  \"html\": \"<h2>Your content is ready!</h2><p>Hi {{ $json.client_name }},</p><p>Your content has been repurposed into {{ $json.total_assets || '15+' }} platform-ready assets.</p><p><strong>View your assets:</strong> <a href='{{ $json.drive_folder_url || '#' }}'>Open Google Drive folder</a></p><p>Inside you'll find:</p><ul><li>Twitter/X thread</li><li>LinkedIn post</li><li>Instagram carousel (8-10 slides)</li><li>YouTube Shorts &amp; TikTok scripts</li><li>Newsletter excerpt</li><li>Quote graphics</li><li>Blog summary (SEO-optimised)</li><li>Pinterest descriptions</li><li>Audiogram clips</li></ul><p>A full delivery report is included in the folder.</p><p>Questions or need revisions? Just reply to this email.</p>\"\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-email-notification",
+      "name": "Send Email via Resend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1520, 200]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.client_telegram_id || $env.TELEGRAM_ADMIN_CHAT_ID }}",
+        "text": "=✅ *Content Delivery Complete*\n\n📦 Job: {{ $json.job_id }}\n👤 Client: {{ $json.client_name }}\n📝 Source: {{ $json.content_type }}\n📊 Assets: {{ $json.total_assets || '15+' }} items\n\n📁 [Open Drive Folder]({{ $json.drive_folder_url || 'pending' }})",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "id": "send-telegram-notification",
+      "name": "Send Telegram Notification",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1520, 400],
+      "credentials": {
+        "telegramApi": { "id": "telegram-cred", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GOOGLE_SHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "byName", "value": "Jobs" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "job_id": "={{ $json.job_id }}",
+            "status": "completed",
+            "completed_at": "={{ new Date().toISOString() }}",
+            "delivery_link": "={{ $json.drive_folder_url || '' }}",
+            "assets_generated": "={{ $json.total_assets || 0 }}"
+          }
+        },
+        "options": {
+          "lookupColumn": "job_id",
+          "lookupValue": "={{ $json.job_id }}"
+        }
+      },
+      "id": "log-completion",
+      "name": "Log Completion to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1740, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "google-sheets-cred", "name": "Google Sheets" }
+      }
+    },
+    {
+      "parameters": {
+        "command": "=rm -rf {{ $json.work_dir }} && echo 'CLEANUP_SUCCESS'"
+      },
+      "id": "cleanup-temp-files",
+      "name": "Cleanup Temp Files",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1960, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_ADMIN_CHAT_ID }}",
+        "text": "=🚨 *Delivery Error*\n\nJob: {{ $json.job_id }}\nClient: {{ $json.client_name }}\nError: {{ $json.error_message || 'Unknown error' }}",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "id": "error-alert-telegram",
+      "name": "Delivery Error → Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1520, 600],
+      "credentials": {
+        "telegramApi": { "id": "telegram-cred", "name": "Telegram Bot" }
+      }
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [{ "node": "Prepare Drive Folder Structure", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Drive Folder Structure": {
+      "main": [
+        [{ "node": "Create Google Drive Folder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Google Drive Folder": {
+      "main": [
+        [{ "node": "List Files to Upload", "type": "main", "index": 0 }]
+      ]
+    },
+    "List Files to Upload": {
+      "main": [
+        [{ "node": "Upload File to Google Drive", "type": "main", "index": 0 }]
+      ]
+    },
+    "Upload File to Google Drive": {
+      "main": [
+        [{ "node": "Generate Delivery Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Generate Delivery Report": {
+      "main": [
+        [
+          { "node": "Send Email via Resend", "type": "main", "index": 0 },
+          { "node": "Send Telegram Notification", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send Email via Resend": {
+      "main": [
+        [{ "node": "Log Completion to Sheet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Telegram Notification": {
+      "main": [
+        [{ "node": "Log Completion to Sheet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log Completion to Sheet": {
+      "main": [
+        [{ "node": "Cleanup Temp Files", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [{ "name": "content-repurposer" }],
+  "triggerCount": 0
+}
